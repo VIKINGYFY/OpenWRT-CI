@@ -47,6 +47,9 @@ CONFIG_PACKAGE_kmod-sched-core=y
 CONFIG_PACKAGE_kmod-sched-bpf=y
 CONFIG_PACKAGE_kmod-nft-tproxy=y
 CONFIG_PACKAGE_kmod-nft-socket=y
+# ============ TCP BBR 拥塞控制 ============
+# 内核默认仅编入 reno/cubic，加入 kmod-tcp-bbr 改善跨境/高延迟链路吞吐。
+CONFIG_PACKAGE_kmod-tcp-bbr=y
 
 # ============ 设备精简：仅保留 jdcloud_re-cs-02 ============
 # IPQ60XX-WIFI-YES.txt 默认启用全部 18 个 IPQ60XX 设备，此处显式关闭其余 17 个，
