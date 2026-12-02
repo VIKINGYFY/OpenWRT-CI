@@ -1,4 +1,4 @@
-name: 每日同步上游
+name: AUTOSYNC permission probe
 on: workflow_dispatch
 permissions:
   contents: read
