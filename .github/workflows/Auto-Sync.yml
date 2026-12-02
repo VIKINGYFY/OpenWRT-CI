@@ -1,129 +1,37 @@
-# 每日从 VIKINGYFY/OpenWRT-CI 强制同步上游，并维持无关 workflow 的禁用状态。
-#
-# 纯增量 fork：本仓自有文件（QWRT.yml / Auto-Sync.yml / Track-Packages.yml /
-# Weekly-Build.yml / Notify.yml / QWRT-Guard.yml / Scripts/PRIVATE.sh /
-# Config/PRIVATE.txt / .github/packages.json / files/ / package/）在上游均不存在，
-# 故 -X theirs 不会触及它们。
-#
-# ⚠️ 硬约束：启用 -X theirs 后，一旦修改任何上游文件，改动会在下次同步时被静默吞掉。
-# 所有自定义必须走新增文件 + 上游原生钩子
-# （Packages.sh 会 source PRIVATE.sh；Settings.sh 会 cat PRIVATE.txt）。
-#
-# 本流不再触发编译，编译由 Weekly-Build.yml 每周无条件执行。
 name: 每日同步上游
-
-on:
-  schedule:
-    - cron: '0 20 * * *'   # 每日 04:00 北京时间（= 前日 20:00 UTC）
-  workflow_dispatch:
-
+on: workflow_dispatch
 permissions:
-  contents: write
-  actions: write
-
-# 同步总是取最新上游，后续运行可覆盖进行中的旧运行
-concurrency:
-  group: auto-sync
-  cancel-in-progress: true
-
-env:
-  UPSTREAM_REPO: VIKINGYFY/OpenWRT-CI
-  UPSTREAM_BRANCH: main
-
+  contents: read
 jobs:
-  sync:
-    name: 同步上游并校正 workflow 状态
+  probe:
+    if: github.repository == 'yefeng8771/OWRT-CI' && github.ref == 'refs/heads/wabi/owrt-pat-check-20261202'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
-      - name: 拉取代码
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: 配置 Git 身份
-        run: |
-          set -euo pipefail
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-      - name: 强制合并上游
-        id: merge
+      - name: Verify credential exists
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_CREDENTIAL: ${{ secrets.AUTOSYNC_PAT }}
         run: |
-          set -euo pipefail
-          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch upstream "$UPSTREAM_BRANCH"
-
-          before="$(git rev-parse HEAD)"
-          upstream_head="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
-          echo "upstream_head=$upstream_head" >> "$GITHUB_OUTPUT"
-
-          # -X theirs 仅在冲突 hunk 上偏向上游；自有文件在上游不存在，不受影响。
-          # 绝不可用 git reset --hard upstream/main，那会抹掉全部自有增量文件。
-          git merge -X theirs "upstream/${UPSTREAM_BRANCH}" \
-            --no-edit -m "chore(sync): 强制合并 ${UPSTREAM_REPO}@${upstream_head:0:7}"
-
-          if [ "$before" = "$(git rev-parse HEAD)" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "上游无变更，跳过推送"
-          else
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "已同步至 ${upstream_head:0:7}"
+          if [ -z "$SYNC_CREDENTIAL" ]; then
+            echo "AUTOSYNC_PAT is missing or unavailable to this run."
+            exit 1
           fi
-
-      - name: 校正无关 workflow 的禁用状态
-        # gh 在含 upstream remote 的工作树内会把仓库解析为 upstream(VIKINGYFY),
-        # 必须用 GH_REPO 显式锚定本仓
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+      - uses: actions/checkout@v4
+        with:
+          ref: wabi/owrt-pat-check-20261202
+          token: ${{ secrets.AUTOSYNC_PAT }}
+      - name: Test workflow-file write on isolated test branch only
         run: |
           set -euo pipefail
-          failed=0
-          # 保留 WRT-CORE.yml（QWRT.yml 复用）与本仓自有 workflow；其余上游 workflow 全部禁用。
-          # 用仓库级 disable 而非删文件，避免与上游修改产生 modify/delete 冲突，且跨同步持久。
-          # Auto-Clean.yml 必须保持禁用：其 releases_keep_latest=0 + delete_tags=true
-          # 会每天清空所有 release 与 tag，与周编译节奏严重冲突。
-          for wf in Auto-Clean.yml AIROHA-ALL.yml MTK-ALL.yml OWRT-ALL.yml QCA-ALL.yml QCB-ALL.yml WRT-TEST.yml Cache-Clean.yml; do
-            if ! state="$(gh api "repos/${GH_REPO}/actions/workflows/${wf}" --jq .state)"; then
-              echo "::error::无法读取 workflow 状态：$wf"
-              failed=1
-              continue
-            fi
-            case "$state" in
-              disabled_manually|disabled_inactivity)
-                echo "已禁用：$wf" ;;
-              *)
-                if gh workflow disable "$wf"; then
-                  echo "::warning::$wf 此前状态为 $state，已重新禁用"
-                else
-                  echo "::error::禁用失败：$wf"
-                  failed=1
-                fi ;;
-            esac
-          done
-          exit $failed
-
-      - name: 汇总
-        if: always()
-        env:
-          CHANGED: ${{ steps.merge.outputs.changed }}
-          MERGE_OUTCOME: ${{ steps.merge.outcome }}
-          HEAD_SHA: ${{ steps.merge.outputs.upstream_head }}
-        run: |
-          set -euo pipefail
-          {
-            echo "## 上游同步"
-            echo
-            if [ "$MERGE_OUTCOME" != "success" ]; then
-              echo "- 上游同步失败，请查看日志"
-            elif [ "$CHANGED" = "true" ]; then
-              echo "- 已同步 \`${UPSTREAM_REPO}\` → \`${HEAD_SHA:0:7}\`"
-            else
-              echo "- 上游无变更"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          branch='refs/heads/wabi/owrt-pat-check-20261202'
+          current="$(git ls-remote origin "$branch" | cut -f1)"
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            echo 'Test branch changed since dispatch; refusing to push.'
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          printf '\n# AUTOSYNC_PAT permission probe run %s\n' "$GITHUB_RUN_ID" >> .github/workflows/Auto-Sync.yml
+          git add .github/workflows/Auto-Sync.yml
+          git commit -m 'test: probe AUTOSYNC_PAT workflow permission'
+          git push origin "HEAD:$branch"
