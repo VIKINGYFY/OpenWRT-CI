@@ -90,6 +90,23 @@ UPDATE_PACKAGE "mt5700m" "LianXia233/luci-app-mt5700m" "main"
 UPDATE_PACKAGE "netmonitor" "LianXia233/luci-app-netmonitor" "main"
 UPDATE_PACKAGE "qmodem-generic" "LianXia233/luci-app-qmodem-generic" "main"
 
+# Imported packages may still name the retired feed-local Rust helpers.
+# Rewrite those declarations to the current OpenWrt core helpers.
+MIGRATE_RUST_PACKAGE_HELPERS() {
+	local makefile
+	while IFS= read -r -d '' makefile; do
+		if grep -Fq 'feeds/packages/lang/rust/' "$makefile" || grep -Fxq 'PKG_BUILD_DEPENDS:=rust/host' "$makefile"; then
+			sed -i \
+				-e "s|\$(TOPDIR)/feeds/packages/lang/rust/rust-package.mk|\$(TOPDIR)/include/rust-package.mk|g" \
+				-e "s|\$(TOPDIR)/feeds/packages/lang/rust/rust-host-build.mk|\$(TOPDIR)/include/rust-host-build.mk|g" \
+				-e "s|\$(TOPDIR)/feeds/packages/lang/rust/rust-values.mk|\$(TOPDIR)/include/rust-values.mk|g" \
+				-e '/^PKG_BUILD_DEPENDS:=rust\/host$/d' \
+				"$makefile"
+		fi
+	done < <(find ./package -type f -name Makefile -print0)
+}
+MIGRATE_RUST_PACKAGE_HELPERS
+
 #更新软件包版本
 UPDATE_VERSION() {
 	local PKG_NAME=$1

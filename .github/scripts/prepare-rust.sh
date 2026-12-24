@@ -4,16 +4,19 @@
 
 set -euo pipefail
 
-RUST_FEED="$PWD/feeds/packages/lang/rust"
-RUST_MAKEFILE="$RUST_FEED/Makefile"
+RUST_VALUES_MK="$PWD/include/rust-values.mk"
+RUST_MAKEFILE="$PWD/tools/rust/Makefile"
+RUST_MAKEFILE_DIR="$PWD/tools/rust"
+test -f "$RUST_VALUES_MK"
+test -f "$RUST_MAKEFILE"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPORT_DIR="${GITHUB_WORKSPACE:-$PWD}/build-reports"
 mkdir -p "$REPORT_DIR"
 
-# Ask the feed for its target triple so CI and OpenWrt use the same mapping.
-RUST_TARGET=$(make --no-print-directory -s -f - TOPDIR="$PWD" ci-rust-target <<'MAKE'
+# Ask OpenWrt for its target triple so CI and OpenWrt use the same mapping.
+RUST_TARGET=$(make --no-print-directory -s -f - TOPDIR="$PWD" RUST_VALUES_MK="$RUST_VALUES_MK" ci-rust-target <<'MAKE'
 include $(TOPDIR)/rules.mk
-include $(TOPDIR)/feeds/packages/lang/rust/rust-values.mk
+include $(RUST_VALUES_MK)
 .PHONY: ci-rust-target
 ci-rust-target:
 	@printf '%s\n' '$(RUSTC_TARGET_ARCH)'
@@ -45,7 +48,7 @@ done
 {
 	printf 'CI_RUST_ROOT:=%s\n' "$RUST_ROOT"
 	cat "$SCRIPT_DIR/rust-prebuilt.mk"
-} > "$RUST_FEED/ci-prebuilt.mk"
+} > "$RUST_MAKEFILE_DIR/ci-prebuilt.mk"
 # shellcheck disable=SC2016 # Match the literal Make expression.
 sed -i '/^include \.\/ci-prebuilt.mk$/d; /^$(eval $(call HostBuild))$/i include ./ci-prebuilt.mk' "$RUST_MAKEFILE"
 grep -Fxq 'include ./ci-prebuilt.mk' "$RUST_MAKEFILE"
