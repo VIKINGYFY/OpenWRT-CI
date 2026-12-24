@@ -193,13 +193,6 @@ jobs:
 
           make defconfig -j$(nproc) && make clean -j$(nproc)
 
-      - name: Prepare Rust Toolchain
-        if: ${{ !inputs.WRT_TEST }}
-        run: |
-          cd ./wrt/
-
-          $GITHUB_WORKSPACE/.github/scripts/prepare-rust.sh
-
       - name: Download Packages
         if: ${{ !inputs.WRT_TEST }}
         run: |
