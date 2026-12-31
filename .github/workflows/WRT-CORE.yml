@@ -183,15 +183,22 @@ jobs:
           cd ./wrt/
 
           if [[ "${WRT_CONFIG,,}" == *"test"* ]]; then
-            cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt >> .config
+            cat "$GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt" >> .config
           else
-            cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt $GITHUB_WORKSPACE/Config/GENERAL.txt >> .config
+            # 设备配置优先于通用默认值。
+            ./scripts/kconfig.pl + "$GITHUB_WORKSPACE/Config/GENERAL.txt" "$GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt" >> .config
           fi
 
           $GITHUB_WORKSPACE/Scripts/Settings.sh
           $GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh
 
-          make defconfig -j$(nproc) && make clean -j$(nproc)
+          make defconfig -j"$(nproc)" && make clean -j"$(nproc)"
+
+          if ! grep -Fxq "CONFIG_TARGET_BOARD=\"$WRT_TARGET\"" .config || ! grep -Fxq "CONFIG_TARGET_SUBTARGET=\"$WRT_SUBTARGET\"" .config; then
+            echo "::error::make defconfig 未选中 $WRT_TARGET/$WRT_SUBTARGET"
+            grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET)=' .config || true
+            exit 1
+          fi
 
       - name: Download Packages
         if: ${{ !inputs.WRT_TEST }}
