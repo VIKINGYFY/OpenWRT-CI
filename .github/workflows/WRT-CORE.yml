@@ -64,9 +64,6 @@ jobs:
   core:
     name: ${{inputs.WRT_SOURCE}}
     runs-on: ubuntu-latest
-    outputs:
-      cache_prefix: ${{steps.initialize-values.outputs.cache_prefix}}
-      cache_key: ${{steps.clone-code.outputs.cache_key}}
     steps:
       - name: Checkout Projects
         uses: actions/checkout@main
@@ -94,40 +91,34 @@ jobs:
           sudo ln -s /mnt/build_wrt "$GITHUB_WORKSPACE/wrt"
 
       - name: Initialization Values
-        id: initialize-values
         run: |
           WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "./Config/$WRT_CONFIG.txt")
           WRT_SUBTARGET=$(grep -m 1 -oP "^CONFIG_TARGET_${WRT_TARGET}_\K[^=_]+(?=\=y)" "./Config/$WRT_CONFIG.txt")
           WRT_CACHE_SOURCE=${WRT_SOURCE//\//-}
-          WRT_CACHE_BRANCH=${WRT_BRANCH//\//-}
-          WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
-          WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
+          WRT_CACHE_BRANCH=${WRT_BRANCH//\//:}
+          WRT_CACHE_BASE="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH"
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}
 
           {
             echo "WRT_INFO=${WRT_SOURCE%%/*}"
             echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}"
             echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")"
-            echo "WRT_CACHE_PREFIX=$WRT_CACHE_PREFIX"
-            echo "WRT_CACHE_TARGET=$WRT_CACHE_TARGET"
+            echo "WRT_CACHE_PREFIX=build-$WRT_CACHE_BASE-$WRT_TARGET-$WRT_SUBTARGET-"
+            echo "WRT_RUST_PREFIX=rust-$WRT_CACHE_BASE-$(uname -m)-"
             echo "WRT_SUBTARGET=$WRT_SUBTARGET"
             echo "WRT_TARGET=$WRT_TARGET"
             echo "WRT_WIFI=$WRT_WIFI"
             echo "WRT_KVER=none"
             echo "WRT_LIST=none"
           } >> "$GITHUB_ENV"
-          echo "cache_prefix=$WRT_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
 
       - name: Clone Code
-        id: clone-code
         run: |
-          git clone --depth=1 --single-branch --branch $WRT_BRANCH $WRT_REPO ./wrt/
+          git clone --depth=1 --single-branch --branch "$WRT_BRANCH" "$WRT_REPO" ./wrt/
 
           cd ./wrt/
           WRT_HASH=$(git rev-parse HEAD)
-          echo "WRT_HASH=$WRT_HASH" >> $GITHUB_ENV
-          echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH" >> $GITHUB_ENV
-          echo "cache_key=$WRT_CACHE_PREFIX-$WRT_HASH" >> "$GITHUB_OUTPUT"
+          echo "WRT_HASH=$WRT_HASH" >> "$GITHUB_ENV"
 
           # GitHub Action 移除国内下载源
           PROJECT_MIRRORS_FILE="./scripts/projectsmirrors.json"
@@ -140,28 +131,6 @@ jobs:
       - name: Check Scripts
         run: |
           find ./ -maxdepth 3 -type f -iregex ".*\(txt\|sh\)$" -exec dos2unix {} \; -exec chmod +x {} \;
-
-      - name: Restore Build Cache
-        id: cache-restore
-        if: ${{ !inputs.WRT_TEST }}
-        uses: actions/cache/restore@main
-        with:
-          key: ${{env.WRT_CACHE_KEY}}
-          restore-keys: ${{env.WRT_CACHE_PREFIX}}-
-          path: |
-            ./wrt/.ccache
-            ./wrt/staging_dir/host*
-            ./wrt/staging_dir/tool*
-
-      - name: Prepare Restored Build Cache
-        if: ${{ !inputs.WRT_TEST && steps.cache-restore.outputs.cache-matched-key != '' }}
-        run: |
-          find "./wrt/staging_dir" -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
-            find "$DIR" -type f -exec touch {} +
-          done
-          mkdir -p ./wrt/tmp
-          echo "1" > ./wrt/tmp/.build
-          echo "restored build cache: ${{steps.cache-restore.outputs.cache-matched-key}}"
 
       - name: Update Feeds
         run: |
@@ -200,6 +169,46 @@ jobs:
             exit 1
           fi
 
+      - name: Compute Build Cache Keys
+        id: cache-keys
+        if: ${{ !inputs.WRT_TEST }}
+        working-directory: ./wrt
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/build-cache-keys.sh"
+
+      - name: Restore Build Cache
+        id: build-cache
+        if: ${{ !inputs.WRT_TEST }}
+        uses: actions/cache/restore@main
+        with:
+          key: ${{steps.cache-keys.outputs.build_key}}
+          restore-keys: ${{env.WRT_CACHE_PREFIX}}
+          path: &build-paths |
+            ./wrt/.ccache
+            ./wrt/.build-cache
+
+      - name: Restore Rust Downloads
+        id: rust-cache
+        if: ${{ !inputs.WRT_TEST && steps.cache-keys.outputs.rust_key != '' }}
+        uses: actions/cache/restore@main
+        with:
+          key: ${{steps.cache-keys.outputs.rust_key}}
+          path: &rust-paths |
+            ./wrt/dl/rustc-*.tar.xz
+            ./wrt/dl/cargo-*-linux-*.tar.xz
+            ./wrt/dl/rust-std-*-linux-*.tar.xz
+            ./wrt/dl/rust-src-*.tar.xz
+            ./wrt/dl/llvm-tools-*-linux-*.tar.xz
+
+      - name: Prepare Build Cache
+        if: ${{ !inputs.WRT_TEST }}
+        working-directory: ./wrt
+        env:
+          BUILD_MATCH: ${{steps.build-cache.outputs.cache-matched-key}}
+          RUST_KEY: ${{steps.cache-keys.outputs.rust_key}}
+          RUST_HIT: ${{steps.rust-cache.outputs.cache-hit}}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/build-cache.sh" restore'
+
       - name: Download Packages
         if: ${{ !inputs.WRT_TEST }}
         run: |
@@ -227,21 +236,38 @@ jobs:
       - name: Upload Build Reports
         if: ${{ !inputs.WRT_TEST && always() }}
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@main
         with:
           name: build-reports-${{env.WRT_CONFIG}}-${{env.WRT_INFO}}-${{github.run_attempt}}
           path: ./build-reports/
           retention-days: 7
 
+      - name: Stage Build Cache
+        if: &save-build ${{ !inputs.WRT_TEST && success() && steps.build-cache.outputs.cache-hit != 'true' }}
+        working-directory: ./wrt
+        run: '"$GITHUB_WORKSPACE/.github/scripts/build-cache.sh" save'
+
       - name: Save Build Cache
-        if: ${{ !inputs.WRT_TEST && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
+        if: *save-build
         uses: actions/cache/save@main
         with:
-          key: ${{env.WRT_CACHE_KEY}}
-          path: |
-            ./wrt/.ccache
-            ./wrt/staging_dir/host*
-            ./wrt/staging_dir/tool*
+          key: ${{steps.cache-keys.outputs.build_key}}
+          path: *build-paths
+
+      - name: Save Rust Downloads
+        if: ${{ !inputs.WRT_TEST && success() && steps.cache-keys.outputs.rust_key != '' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@main
+        with:
+          key: ${{steps.cache-keys.outputs.rust_key}}
+          path: *rust-paths
+
+      - name: Roll Cache Generations
+        if: ${{ !inputs.WRT_TEST && success() }}
+        continue-on-error: true
+        env:
+          BUILD_KEY: ${{steps.cache-keys.outputs.build_key}}
+          RUST_KEY: ${{steps.cache-keys.outputs.rust_key}}
+        run: .github/scripts/rollover-cache.sh
 
       - name: Machine Information
         run: |
@@ -360,43 +386,3 @@ jobs:
           done
           echo "::error::发布失败 $RELEASE_TAG"
           exit 1
-
-  cache-rollover:
-    name: Roll cache generations
-    needs: core
-    if: ${{ !inputs.WRT_TEST && needs.core.result == 'success' }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: wrt-cache-rollover-${{github.ref}}-${{needs.core.outputs.cache_prefix}}
-      cancel-in-progress: false
-    env:
-      GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-      GH_REPO: ${{github.repository}}
-      WRT_CACHE_PREFIX: ${{needs.core.outputs.cache_prefix}}
-      WRT_CACHE_KEY: ${{needs.core.outputs.cache_key}}
-    steps:
-      - name: Roll Build Cache
-        run: |
-          set -euo pipefail
-
-          CURRENT_CACHE_KEYS=$(gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_KEY" --ref "$GITHUB_REF" --limit 100 --json key --jq '.[].key')
-          CURRENT_CACHE_FOUND=0
-          while IFS= read -r CACHE_KEY; do
-            if [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ]; then
-              CURRENT_CACHE_FOUND=1
-              break
-            fi
-          done <<< "$CURRENT_CACHE_KEYS"
-
-          if [ "$CURRENT_CACHE_FOUND" -ne 1 ]; then
-            echo "skip cache rollover: current cache is not available yet"
-            exit 0
-          fi
-
-          gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key --jq '.[] | [.id, .key] | @tsv' |
-            while IFS=$'\t' read -r CACHE_ID CACHE_KEY; do
-              [ -n "$CACHE_ID" ] || continue
-              [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ] && continue
-              gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
-                echo "warning: failed to delete cache $CACHE_ID ($CACHE_KEY)"
-            done

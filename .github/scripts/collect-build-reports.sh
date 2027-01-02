@@ -8,6 +8,21 @@ REPORT_DIR="${GITHUB_WORKSPACE:-$PWD}/build-reports"
 mkdir -p "$REPORT_DIR"
 
 git rev-parse HEAD > "$REPORT_DIR/source-commit.txt"
+if [ -f "$REPORT_DIR/cache.txt" ]; then
+	# The install step touches .built even on a hit. Check the actual host binaries.
+	for binary in build_dir/hostpkg/go-1.*/bin/go build_dir/hostpkg/perl/perl-5.*/miniperl; do
+		[ -x "$binary" ] || continue
+		if [ "$binary" -nt "$REPORT_DIR/cache.txt" ]; then
+			stat -c 'Built during this run: %n (%y)' "$binary"
+		else
+			stat -c 'Restored before compilation: %n (%y)' "$binary"
+		fi
+	done > "$REPORT_DIR/host-builds.txt"
+fi
+for libc in staging_dir/toolchain-*/lib/libc.so; do
+	[ -f "$libc" ] || continue
+	sha256sum "$libc" >> "$REPORT_DIR/toolchain-libc.sha256"
+done
 if [ -f .config ]; then
 	cp .config "$REPORT_DIR/config.txt"
 fi
